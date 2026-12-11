@@ -380,10 +380,16 @@ function fallbackBinary(name, buf, b64){
 }
 
 /* OCR für bild-only PDFs (Scans) über konfigurierten OCR-Endpunkt */
+function looksLikeText(s){
+  if(!s) return false;
+  var clean = s.replace(/[^A-Za-zÄÖÜäöüß0-9 .,;:()\/%\-–—„“”"']/g, "").length;
+  return clean / s.length > 0.9;
+}
 function ocrPdfIfNeeded(f, cfg){
-  var needsOcr = f.typ==="pdf" && f.b64 && f.text.trim().length < 100;
+  var t = f.text.trim();
+  var needsOcr = f.typ==="pdf" && f.b64 && (t.length < 500 || !looksLikeText(t));
   if(!needsOcr) return Promise.resolve();
-  if(!cfg.ocr){ status("Hinweis: '"+f.name+"' enthält keinen Textlayer (Scan) – bitte OCR-Endpunkt konfigurieren.", "info"); return Promise.resolve(); }
+  if(!cfg.ocr){ status("Hinweis: '"+f.name+"' wirkt wie ein Scan ohne brauchbaren Textlayer – bitte OCR-Endpunkt konfigurieren.", "info"); return Promise.resolve(); }
   var headers = { "Content-Type":"application/json" };
   if(cfg.key){ headers["Authorization"] = "Bearer " + cfg.key; }
   return fetch(cfg.ocr, { method:"POST", headers:headers, body:JSON.stringify({
@@ -394,7 +400,7 @@ function ocrPdfIfNeeded(f, cfg){
     return res.json();
   }).then(function(data){
     var md = (data.pages||[]).map(function(p){ return p.markdown||""; }).join("\n\n");
-    if(md.trim()){ f.text = md.slice(0,200000); f.ocr = true; renderFileList(); }
+    if(md.trim().length >= t.length || !looksLikeText(t)){ f.text = md.slice(0,200000); f.ocr = true; renderFileList(); }
   });
 }
 
