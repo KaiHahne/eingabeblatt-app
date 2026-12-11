@@ -583,13 +583,19 @@ function runScrape(cfg, muss){
       });
     })
     .then(function(data){
-      var content = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+      var msg0 = data && data.choices && data.choices[0] && data.choices[0].message || {};
+      var content = msg0.content;
+      var reasoning = msg0.reasoning || msg0.reasoning_content || "";
+      if((content==null || String(content).trim()==="") && reasoning){ content = reasoning; log("Hinweis: content leer, nutze reasoning-Feld."); }
+      log("KI-Rohantwort (content, "+String(content||"").length+" Zeichen): "+String(content||"(leer)").slice(0,2000));
       var parsed = null;
       if(typeof content === "string"){
         try{ parsed = JSON.parse(content); }catch(e){
-          var m = content.match(/\{[\s\S]*\}/); if(m){ try{ parsed = JSON.parse(m[0]); }catch(e2){} }
+          var m = content.match(/\{[\s\S]*\}/); if(m){ try{ parsed = JSON.parse(m[0]); }catch(e2){ log("JSON-Fallback per Regex fehlgeschlagen: "+e2.message, "err"); } }
+          else if(!parsed){ log("JSON.parse(content) fehlgeschlagen: "+e.message, "err"); }
         }
-      }
+      } else { log("KI-Antwort content ist kein String: "+typeof content, "err"); }
+      log("Geparstes KI-Objekt: "+JSON.stringify(parsed).slice(0,1000));
       var felder = (parsed && (parsed.felder || parsed.fields)) || (parsed || data.felder || data.fields || {});
       function norm(s){ return String(s||"").toLowerCase().replace(/[^a-z0-9]/g,""); }
       var labelMap = {};
