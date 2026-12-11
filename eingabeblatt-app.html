@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Eingabeblatt – Erstellung von manuellen Rechnungen oder Gutschriften</title>
+<!--
+  Eingabeblatt-App (offline, single-file)
+  =======================================
+  - Läuft komplett lokal als Datei (file://), kein eigener Server nötig.
+  - "API-Anbindung" = frei konfigurierbares KI-/OCR-Endpunkt (URL + API-Key),
+    wird nur aus dem Browser des Nutzers angespochen und lokal in
+    localStorage gespeichert. Es ist kein Schlüssel fest eingebaut.
+  - Mussfelder werden VOR dem OCR/KI-Scraping vom Benutzer markiert (Stern).
+    Nur markierte Felder werden an die API gesendet.
+  - Optionale Bibliotheken (nur für Datei-Text-Extraktion, nicht für die App selbst):
+    pdf.js und JSZip werden bevorzugt lokal aus dem gleichen Ordner geladen
+    (./pdf.min.js, ./jszip.min.js); als Fallback dient ein CDN.
+  - Upload-Quellen: Outlook (.eml/.msg), PowerPoint (.pptx), PDF (.pdf), Text (.txt/.csv/.json/.md).
+-->
+<style>
+  :root{
+    --bg:#e9edf2; --panel:#f4f4f4; --panel-border:#d5d5d5;
+    --head:#3c3c3c; --input-bg:#ffffff; --ink:#1a1a1a; --muted:#666;
+    --accent:#1f6fb2; --accent-dark:#155a94;
+    --muss:#e8890c; --muss-bg:#fff3e0; --ki:#1e7d43; --warn:#b00020;
+    --ok-bg:#e6f4ea;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font-family:"Segoe UI",Arial,Helvetica,sans-serif;font-size:14px;}
+  .app{max-width:1080px;margin:0 auto;padding:16px;}
+  h1{background:var(--head);color:#fff;font-size:18px;font-weight:600;
+     padding:12px 16px;margin:0 0 14px;border-radius:4px;}
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;
+           background:#fff;border:1px solid var(--panel-border);
+           border-radius:6px;padding:10px 12px;margin-bottom:14px;}
+  .toolbar .spacer{flex:1;}
+  button{font:inherit;cursor:pointer;border-radius:4px;border:1px solid #bbb;
+         background:#fff;padding:6px 12px;}
+  button:hover{border-color:var(--accent);color:var(--accent-dark);}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;}
+  button.primary:hover{background:var(--accent-dark);color:#fff;}
+  button.primary:disabled{background:#9db8cc;border-color:#9db8cc;cursor:not-allowed;}
+  button.warn{border-color:var(--warn);color:var(--warn);}
+  details.config{background:#fff;border:1px solid var(--panel-border);
+                  border-radius:6px;padding:10px 12px;margin-bottom:14px;}
+  details.config summary{cursor:pointer;font-weight:600;}
+  details.config .grid{display:grid;grid-template-columns:140px 1fr;gap:8px 10px;
+                        margin-top:10px;align-items:center;}
+  details.config input{width:100%;padding:6px 8px;border:1px solid #bbb;border-radius:4px;font:inherit;}
+  .hint{color:var(--muted);font-size:12px;}
+  .dropzone{border:2px dashed #9db8cc;border-radius:6px;background:#fbfdff;
+            padding:18px;text-align:center;margin-bottom:14px;color:var(--muted);}
+  .dropzone.over{border-color:var(--accent);background:#eef5fb;color:var(--accent-dark);}
+  .filelist{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;}
+  .chip{background:#fff;border:1px solid var(--panel-border);border-radius:20px;
+        padding:4px 10px;font-size:12px;display:flex;gap:6px;align-items:center;}
+  .chip button{border:none;background:none;padding:0 4px;color:var(--warn);font-size:13px;}
+  .sheet{background:var(--panel);border:1px solid var(--panel-border);
+         border-radius:4px;padding:16px;}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:0 24px;}
+  @media (max-width:760px){.cols{grid-template-columns:1fr;}}
+  .field{margin-bottom:10px;position:relative;}
+  .field label{display:block;font-size:12px;color:#333;margin-bottom:3px;font-weight:600;}
+  .field input,.field textarea,.field select{width:100%;padding:7px 9px;
+      border:1px solid #c9c9c9;border-radius:3px;background:var(--input-bg);font:inherit;}
+  .field textarea{min-height:90px;resize:vertical;}
+  .field .row{display:flex;gap:6px;align-items:center;}
+  .field .row input{flex:1;}
+  .muss-toggle{flex:0 0 auto;width:30px;height:30px;border-radius:50%;
+      border:1px solid #ccc;background:#fff;font-size:15px;line-height:1;color:#aaa;padding:0;}
+  .muss-toggle:hover{border-color:var(--muss);color:var(--muss);}
+  .field.mussfeld input,.field.mussfeld textarea,.field.mussfeld select{
+      border:2px solid var(--muss);background:var(--muss-bg);}
+  .field.mussfeld label::after{content:" ★ Mussfeld";color:var(--muss);font-size:11px;}
+  .field .badge{font-size:10px;border-radius:3px;padding:1px 5px;margin-left:6px;
+      vertical-align:middle;display:none;}
+  .badge.ki{display:inline-block;background:var(--ok-bg);color:var(--ki);border:1px solid var(--ki);}
+  .badge.manual{display:inline-block;background:#eee;color:var(--muted);border:1px solid #bbb;}
+  .achtung{background:#fff;border:2px solid var(--warn);color:var(--warn);
+      border-radius:4px;padding:8px 12px;font-weight:700;margin:12px 0;font-size:13px;}
+  table.kontierung{width:100%;border-collapse:collapse;margin-top:6px;background:#fff;}
+  table.kontierung th{background:#e2e2e2;text-align:left;font-size:12px;
+      padding:6px 8px;border:1px solid #cfcfcf;}
+  table.kontierung td{padding:5px 6px;border:1px solid #cfcfcf;}
+  table.kontierung input{width:100%;border:1px solid #c9c9c9;border-radius:3px;
+      padding:6px 8px;font:inherit;background:#fff;}
+  .total-row{display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:12px;}
+  .total-row input{width:140px;padding:7px 9px;border:1px solid #c9c9c9;border-radius:3px;
+      font:inherit;text-align:right;font-weight:700;}
+  .status{margin:12px 0;padding:10px 12px;border-radius:4px;display:none;font-size:13px;}
+  .status.show{display:block;}
+  .status.info{background:#eef5fb;border:1px solid var(--accent);color:var(--accent-dark);}
+  .status.ok{background:var(--ok-bg);border:1px solid var(--ki);color:var(--ki);}
+  .status.err{background:#fdecea;border:1px solid var(--warn);color:var(--warn);}
+  .legend{font-size:12px;color:var(--muted);margin:0 0 12px;}
+  .legend .m{color:var(--muss);font-weight:700;}
+  @media print{
+    .toolbar,.dropzone,.filelist,.status,.muss-toggle,.legend,details.config{display:none !important;}
+    body{background:#fff;}
+    .sheet{border:none;}
+    .field.mussfeld input,.field.mussfeld textarea{border:1px solid #999;background:#fff;}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <h1>Erstellung von manuellen Rechnungen oder Gutschriften</h1>
+
+  <div class="toolbar">
+    <button id="btnUpload" type="button">Dateien laden (Outlook / PPTX / PDF) …</button>
+    <input id="fileInput" type="file" multiple style="display:none"
+           accept=".pdf,.pptx,.msg,.eml,.txt,.csv,.json,.md,.xml,.html,.htm">
+    <button id="btnMarkAll" type="button" title="Alle Felder als Mussfelder markieren">Alle ★</button>
+    <button id="btnUnmarkAll" type="button" title="Alle Markierungen entfernen">Keine ★</button>
+    <span class="spacer"></span>
+    <button id="btnScrape" class="primary" type="button" disabled>KI-Scraping starten</button>
+    <button id="btnExportJson" type="button">JSON exportieren</button>
+    <button id="btnExportCsv" type="button">CSV exportieren</button>
+    <button id="btnPrint" type="button">Drucken</button>
+  </div>
+
+  <details class="config">
+    <summary>API-Konfiguration (KI-/OCR-Endpunkt)</summary>
+    <div class="grid">
+      <label for="cfgEndpoint">Endpunkt-URL</label>
+      <input id="cfgEndpoint" type="text" placeholder="https://api.beispiel.de/v1/extract">
+      <label for="cfgKey">API-Key</label>
+      <input id="cfgKey" type="password" placeholder="wird nur lokal gespeichert & an diesen Endpunkt gesendet">
+      <label for="cfgModel">Modell (optional)</label>
+      <input id="cfgModel" type="text" placeholder="z. B. gpt-4o / mein-ocr-modell">
+      <span></span>
+      <div>
+        <button id="btnSaveCfg" type="button">Einstellungen speichern</button>
+        <span class="hint"> Gespeichert in localStorage dieses Browsers. Es wird kein Schlüssel mit ausgeliefert.</span>
+      </div>
+    </div>
+  </details>
+
+  <div class="dropzone" id="dropzone">
+    Dateien hierher ziehen oder oben „Dateien laden“ klicken – Outlook (.eml/.msg), PowerPoint (.pptx), PDF (.pdf), Textdateien
+  </div>
+  <div class="filelist" id="filelist"></div>
+
+  <div class="status" id="status"></div>
+
+  <p class="legend">
+    Vorgehen: 1) Dateien laden → 2) <span class="m">★ Mussfelder markieren</span> (nur diese werden an die KI gesendet)
+    → 3) „KI-Scraping starten“. Nicht markierte Felder bleiben zur manuellen Erfassung frei.
+  </p>
+
+  <div class="sheet">
+    <div class="cols">
+      <div class="col">
+        <div class="field" data-field="name1"><label>Name 1</label><div class="row"><input data-key="name1" type="text"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="name2"><label>Name 2</label><div class="row"><input data-key="name2" type="text"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="name3"><label>Name 3</label><div class="row"><input data-key="name3" type="text"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="strasse"><label>Straße/Postfach</label><div class="row"><input data-key="strasse" type="text"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="plz"><label>PLZ</label><div class="row"><input data-key="plz" type="text"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="ort"><label>Ort</label><div class="row"><input data-key="ort" type="text"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="land"><label>Land</label><div class="row"><input data-key="land" type="text"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="text"><label>Text</label><div class="row"><textarea data-key="text"></textarea><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+      </div>
+      <div class="col">
+        <div class="field" data-field="belegdatum"><label>Belegdatum</label><div class="row"><input data-key="belegdatum" type="text" placeholder="TT.MM.JJJJ"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="belegnummer"><label>Belegnummer</label><div class="row"><input data-key="belegnummer" type="text"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="gpNummer"><label>GP-Nummer</label><div class="row"><input data-key="gpNummer" type="text"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="ustSchl"><label>Ust.-Schl.</label><div class="row"><input data-key="ustSchl" type="text"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="prozentsatz"><label>Prozentsatz</label><div class="row"><input data-key="prozentsatz" type="text" placeholder="0,00%"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="waehrung"><label>Währung</label><div class="row"><input data-key="waehrung" type="text" placeholder="EUR"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="ustIdKunde"><label>USt-IdNr. Kunde</label><div class="row"><input data-key="ustIdKunde" type="text"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+        <div class="field" data-field="betragNetto"><label>Betrag netto</label><div class="row"><input data-key="betragNetto" type="text" placeholder="0,00"><button class="muss-toggle" type="button" title="Als Mussfeld markieren">☆</button></div></div>
+      </div>
+    </div>
+
+    <div class="achtung">Achtung: Gültig ab 01.01.2026 ohne Dr. Petra Mayer</div>
+
+    <label style="font-size:12px;font-weight:700;">Interne Kontierung</label>
+    <table class="kontierung" id="kontTable">
+      <thead>
+        <tr>
+          <th>Kostenart</th>
+          <th>KoSt z. B. 115370/Auftrag</th>
+          <th>Ergänzungen</th>
+          <th>Entgelt netto</th>
+          <th style="width:34px;"></th>
+        </tr>
+      </thead>
+      <tbody id="kontBody"></tbody>
+    </table>
+    <div style="margin-top:6px;"><button id="btnAddRow" type="button">+ Zeile hinzufügen</button></div>
+
+    <div class="total-row">
+      <label style="font-weight:700;">Total</label>
+      <input id="total" type="text" value="0,00" readonly>
+    </div>
+  </div>
+
+</div>
+
+<script src="./jszip.min.js" onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';document.head.appendChild(s);"></script>
+<script src="./pdf.min.js" onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';document.head.appendChild(s);"></script>
+<script>
+(function(){
+"use strict";
+
+/* ---------- Feld-Definitionen (Schlüssel = data-key) ---------- */
+var FIELD_LABELS = {
+  name1:"Name 1", name2:"Name 2", name3:"Name 3",
+  strasse:"Straße/Postfach", plz:"PLZ", ort:"Ort", land:"Land",
+  belegdatum:"Belegdatum", belegnummer:"Belegnummer", gpNummer:"GP-Nummer",
+  ustSchl:"Ust.-Schl.", prozentsatz:"Prozentsatz", waehrung:"Währung",
+  ustIdKunde:"USt-IdNr. Kunde", text:"Text", betragNetto:"Betrag netto"
+};
+
+var state = {
+  files: [],        // {name, typ, text}
+  mussfelder: new Set(),
+  kiValues: {}      // key -> {value, source}
+};
+
+/* ---------- DOM-Helfer ---------- */
+function $(sel){ return document.querySelector(sel); }
+function $all(sel){ return Array.prototype.slice.call(document.querySelectorAll(sel)); }
+function status(msg, kind){
+  var el = $("#status");
+  el.className = "status show " + (kind||"info");
+  el.textContent = msg;
+}
+function clearStatus(){ var el=$("#status"); el.className="status"; el.textContent=""; }
+
+function fieldEl(key){ return document.querySelector('.field[data-field="'+key+'"]'); }
+function inputEl(key){ return document.querySelector('[data-key="'+key+'"]'); }
+
+function getValue(key){ var el=inputEl(key); return el ? el.value.trim() : ""; }
+function setValue(key, val, source){
+  var el = inputEl(key); if(!el) return;
+  el.value = val==null ? "" : String(val);
+  state.kiValues[key] = { value: el.value, source: source||"manual" };
+  updateBadge(key);
+}
+function updateBadge(key){
+  var f = fieldEl(key); if(!f) return;
+  var label = f.querySelector("label");
+  var old = label.querySelector(".badge"); if(old) old.remove();
+  var rec = state.kiValues[key];
+  if(rec && rec.source==="ki"){
+    var b=document.createElement("span"); b.className="badge ki"; b.textContent="KI"; label.appendChild(b);
+  }
+}
+
+/* ---------- Mussfeld-Markierung ---------- */
+function toggleMuss(key){
+  var f = fieldEl(key);
+  var btn = f.querySelector(".muss-toggle");
+  if(state.mussfelder.has(key)){
+    state.mussfelder.delete(key);
+    f.classList.remove("mussfeld");
+    btn.textContent = "☆";
+  } else {
+    state.mussfelder.add(key);
+    f.classList.add("mussfeld");
+    btn.textContent = "★";
+  }
+  refreshScrapeButton();
+}
+function refreshScrapeButton(){
+  var hasFiles = state.files.length>0;
+  var hasMuss = state.mussfelder.size>0;
+  $("#btnScrape").disabled = !(hasFiles && hasMuss);
+  $("#btnScrape").textContent = hasMuss
+    ? "KI-Scraping starten ("+state.mussfelder.size+" Mussfeld"+(state.mussfelder.size>1?"er":"")+")"
+    : "KI-Scraping starten";
+}
+
+$all(".muss-toggle").forEach(function(btn){
+  btn.addEventListener("click", function(){
+    toggleMuss(btn.closest(".field").getAttribute("data-field"));
+  });
+});
+$("#btnMarkAll").addEventListener("click", function(){
+  Object.keys(FIELD_LABELS).forEach(function(k){
+    if(!state.mussfelder.has(k)) toggleMuss(k);
+  });
+});
+$("#btnUnmarkAll").addEventListener("click", function(){
+  Array.from(state.mussfelder).forEach(function(k){ toggleMuss(k); });
+});
+
+/* ---------- Upload & Textextraktion ---------- */
+var dz = $("#dropzone"), fi = $("#fileInput");
+$("#btnUpload").addEventListener("click", function(){ fi.click(); });
+fi.addEventListener("change", function(){ handleFiles(fi.files); fi.value=""; });
+["dragenter","dragover"].forEach(function(ev){
+  dz.addEventListener(ev, function(e){ e.preventDefault(); dz.classList.add("over"); });
+});
+["dragleave","drop"].forEach(function(ev){
+  dz.addEventListener(ev, function(e){ e.preventDefault(); dz.classList.remove("over"); });
+});
+dz.addEventListener("drop", function(e){ handleFiles(e.dataTransfer.files); });
+
+function handleFiles(fileList){
+  clearStatus();
+  Array.from(fileList).forEach(function(file){
+    var ext = (file.name.split(".").pop()||"").toLowerCase();
+    var reader = new FileReader();
+    if(ext==="pdf"){
+      reader.onload = function(){ extractPdf(file.name, reader.result); };
+      reader.readAsArrayBuffer(file);
+    } else if(ext==="pptx"){
+      reader.onload = function(){ extractPptx(file.name, reader.result); };
+      reader.readAsArrayBuffer(file);
+    } else if(ext==="msg"){
+      reader.onload = function(){ extractMsg(file.name, reader.result); };
+      reader.readAsArrayBuffer(file);
+    } else {
+      reader.onload = function(){ addFile(file.name, ext, reader.result); };
+      reader.readAsText(file, "UTF-8");
+    }
+  });
+}
+
+function addFile(name, typ, text){
+  text = String(text||"").replace(/\u0000/g," ").slice(0, 200000);
+  state.files.push({name:name, typ:typ, text:text});
+  renderFileList();
+  refreshScrapeButton();
+}
+function removeFile(i){
+  state.files.splice(i,1);
+  renderFileList(); refreshScrapeButton();
+}
+function renderFileList(){
+  var box = $("#filelist"); box.innerHTML="";
+  state.files.forEach(function(f,i){
+    var c=document.createElement("span"); c.className="chip";
+    var t=document.createElement("span"); t.textContent=f.name+" ("+f.typ+", "+f.text.length+" Zeichen)";
+    var b=document.createElement("button"); b.type="button"; b.textContent="✕"; b.title="Entfernen";
+    b.addEventListener("click", function(){ removeFile(i); });
+    c.appendChild(t); c.appendChild(b); box.appendChild(c);
+  });
+}
+
+/* PDF – pdf.js (global pdfjsLib) */
+function extractPdf(name, buf){
+  if(typeof pdfjsLib === "undefined"){ status("pdf.js nicht geladen – bitte ./pdf.min.js neben die HTML-Datei legen oder online öffnen. Datei '"+name+"' als Rohtext übernommen.", "err"); fallbackBinary(name, buf); return; }
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    (document.querySelector('script[src*="pdf.min.js"]') && !/https?:/.test(document.querySelector('script[src*="pdf.min.js"]').src))
+      ? "./pdf.worker.min.js"
+      : "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  pdfjsLib.getDocument({data:buf}).promise.then(function(pdf){
+    var parts=[]; var chain=Promise.resolve();
+    for(var p=1;p<=pdf.numPages;p++){
+      (function(n){ chain = chain.then(function(){
+        return pdf.getPage(n).then(function(page){
+          return page.getTextContent().then(function(tc){
+            parts.push(tc.items.map(function(it){return it.str;}).join(" "));
+          });
+        });
+      }); })(p);
+    }
+    return chain.then(function(){ addFile(name,"pdf",parts.join("\n")); });
+  }).catch(function(err){
+    status("PDF konnte nicht gelesen werden ("+name+"): "+err.message+" – Rohtext-Fallback.", "err");
+    fallbackBinary(name, buf);
+  });
+}
+function fallbackBinary(name, buf){
+  var u8 = new Uint8Array(buf); var s="";
+  for(var i=0;i<u8.length && s.length<200000;i++){ var c=u8[i]; s += (c>=32&&c<127)?String.fromCharCode(c):" "; }
+  addFile(name,"roh",s);
+}
+
+/* PPTX – JSZip (global JSZip) */
+function extractPptx(name, buf){
+  if(typeof JSZip === "undefined"){ status("JSZip nicht geladen – bitte ./jszip.min.js neben die HTML-Datei legen oder online öffnen. Datei '"+name+"' als Rohtext übernommen.", "err"); fallbackBinary(name, buf); return; }
+  JSZip.loadAsync(buf).then(function(zip){
+    var slides = Object.keys(zip.files).filter(function(f){ return /^ppt\/slides\/slide\d+\.xml$/.test(f); }).sort();
+    if(!slides.length){ addFile(name,"pptx","(keine Folien gefunden)"); return; }
+    var chain = Promise.resolve(); var parts=[];
+    slides.forEach(function(s){
+      chain = chain.then(function(){
+        return zip.file(s).async("string").then(function(xml){
+          var doc = new DOMParser().parseFromString(xml,"text/xml");
+          var ts = doc.getElementsByTagName("a:t");
+          var txt = Array.prototype.map.call(ts,function(t){return t.textContent;}).join(" ");
+          parts.push("["+s+"] "+txt);
+        });
+      });
+    });
+    return chain.then(function(){ addFile(name,"pptx",parts.join("\n")); });
+  }).catch(function(err){
+    status("PPTX konnte nicht gelesen werden ("+name+"): "+err.message+" – Rohtext-Fallback.", "err");
+    fallbackBinary(name, buf);
+  });
+}
+
+/* Outlook .msg – heuristische String-Extraktion aus dem OLE-Container */
+function extractMsg(name, buf){
+  var u8 = new Uint8Array(buf);
+  var out=[]; var cur="";
+  function push(){ var t=cur.replace(/\s+/g," ").trim(); if(t.length>=4) out.push(t); cur=""; }
+  for(var i=0;i<u8.length;i++){
+    var c=u8[i];
+    if(c>=32&&c<127){ cur+=String.fromCharCode(c); }
+    else { push(); }
+    if(cur.length>4000) push();
+  }
+  push();
+  var text = out.join("\n").slice(0,200000);
+  addFile(name,"msg", text || "(kein lesbarer Text im .msg gefunden)");
+}
+
+/* EML – als Text; Betreff/From werden mitgeschrieben */
+/* (fällt unter den Text-Reader in handleFiles) */
+
+/* ---------- API-Konfiguration ---------- */
+function loadCfg(){
+  try{
+    var c = JSON.parse(localStorage.getItem("eingabeblatt.cfg")||"{}");
+    $("#cfgEndpoint").value = c.endpoint||"";
+    $("#cfgKey").value = c.key||"";
+    $("#cfgModel").value = c.model||"";
+  }catch(e){}
+}
+function saveCfg(){
+  localStorage.setItem("eingabeblatt.cfg", JSON.stringify({
+    endpoint: $("#cfgEndpoint").value.trim(),
+    key: $("#cfgKey").value,
+    model: $("#cfgModel").value.trim()
+  }));
+  status("API-Einstellungen lokal gespeichert.", "ok");
+}
+$("#btnSaveCfg").addEventListener("click", saveCfg);
+loadCfg();
+
+/* ---------- KI-Scraping ---------- */
+$("#btnScrape").addEventListener("click", function(){
+  clearStatus();
+  var cfg;
+  try{ cfg = JSON.parse(localStorage.getItem("eingabeblatt.cfg")||"{}"); }catch(e){ cfg={}; }
+  if(!cfg.endpoint){ status("Bitte zuerst unter „API-Konfiguration“ eine Endpunkt-URL eintragen und speichern.", "err"); return; }
+  if(state.files.length===0){ status("Bitte zuerst mindestens eine Datei laden.", "err"); return; }
+  var muss = Array.from(state.mussfelder);
+  if(muss.length===0){ status("Es sind keine Mussfelder markiert. Bitte zuerst die gewünschten Felder mit ★ markieren.", "err"); return; }
+
+  var payload = {
+    anweisung: "Extrahiere aus den folgenden Dokumenten ausschließlich die markierten Mussfelder des Eingabeblatts 'Erstellung von manuellen Rechnungen oder Gutschriften'. Antworte ausschließlich als JSON-Objekt der Form {\"felder\": {\"<feldschlussel>\": \"<wert>\"}}. Nicht auffindbare Felder leer lassen.",
+    modell: cfg.model || undefined,
+    mussfelder: muss.map(function(k){ return { schluessel:k, label:FIELD_LABELS[k]||k }; }),
+    dokumente: state.files.map(function(f){ return { datei:f.name, typ:f.typ, text:f.text }; })
+  };
+
+  var headers = { "Content-Type":"application/json" };
+  if(cfg.key){ headers["Authorization"] = "Bearer " + cfg.key; }
+
+  $("#btnScrape").disabled = true;
+  status("Sende " + muss.length + " Mussfeld(er) und " + state.files.length + " Dokument(e) an " + cfg.endpoint + " …", "info");
+
+  fetch(cfg.endpoint, { method:"POST", headers:headers, body:JSON.stringify(payload) })
+    .then(function(res){
+      if(!res.ok){ throw new Error("HTTP "+res.status+" "+res.statusText); }
+      return res.json();
+    })
+    .then(function(data){
+      var felder = (data && (data.felder || data.fields || data)) || {};
+      var found = 0, missing = [];
+      muss.forEach(function(k){
+        var v = felder[k];
+        if(v===undefined || v===null || String(v).trim()===""){
+          missing.push(FIELD_LABELS[k]||k);
+        } else {
+          setValue(k, v, "ki"); found++;
+        }
+      });
+      recomputeTotals();
+      refreshScrapeButton();
+      if(missing.length){
+        status("KI-Antwort verarbeitet: "+found+" Feld(er) gefüllt. Nicht gefunden: "+missing.join(", ")+".", "info");
+      } else {
+        status("KI-Antwort verarbeitet: alle "+found+" Mussfeld(er) gefüllt.", "ok");
+      }
+    })
+    .catch(function(err){
+      refreshScrapeButton();
+      status("Fehler beim KI-Scraping: "+err.message, "err");
+    });
+});
+
+/* ---------- Interne Kontierung ---------- */
+function addKontRow(vals){
+  vals = vals || {};
+  var tr = document.createElement("tr");
+  ["kostenart","kost","ergaenzungen","entgeltNetto"].forEach(function(k){
+    var td=document.createElement("td");
+    var inp=document.createElement("input");
+    inp.type="text"; inp.dataset.kont=k; inp.value=vals[k]||"";
+    td.appendChild(inp); tr.appendChild(td);
+  });
+  var tdX=document.createElement("td");
+  var bx=document.createElement("button"); bx.type="button"; bx.textContent="✕"; bx.title="Zeile entfernen";
+  bx.addEventListener("click", function(){ tr.remove(); recomputeTotals(); });
+  tdX.appendChild(bx); tr.appendChild(tdX);
+  $("#kontBody").appendChild(tr);
+  tr.querySelectorAll("input").forEach(function(i){
+    i.addEventListener("input", recomputeTotals);
+  });
+}
+$("#btnAddRow").addEventListener("click", function(){ addKontRow(); });
+
+function parseDeNumber(s){
+  if(!s) return 0;
+  s = String(s).replace(/\s/g,"").replace(/\./g,"").replace(",",".").replace(/[^0-9.\-]/g,"");
+  var n = parseFloat(s); return isNaN(n)?0:n;
+}
+function fmtDe(n){
+  return n.toFixed(2).replace(".",",");
+}
+function recomputeTotals(){
+  var sum=0;
+  $all('#kontBody input[data-kont="entgeltNetto"]').forEach(function(i){ sum += parseDeNumber(i.value); });
+  $("#total").value = fmtDe(sum);
+  var bn = inputEl("betragNetto");
+  if(bn && !bn.dataset.manual){ bn.value = fmtDe(sum); }
+}
+inputEl("betragNetto").addEventListener("input", function(){ this.dataset.manual="1"; });
+
+/* ---------- Export ---------- */
+function collectData(){
+  var d = { _meta:{ exportiertAm:new Date().toISOString(), mussfelder:Array.from(state.mussfelder) }, felder:{} };
+  Object.keys(FIELD_LABELS).forEach(function(k){
+    d.felder[k] = { label:FIELD_LABELS[k], wert:getValue(k), quelle:(state.kiValues[k]&&state.kiValues[k].source)||"manual", mussfeld: state.mussfelder.has(k) };
+  });
+  d.kontierung = $all("#kontBody tr").map(function(tr){
+    var o={};
+    tr.querySelectorAll("input").forEach(function(i){ o[i.dataset.kont]=i.value; });
+    return o;
+  });
+  d.total = $("#total").value;
+  return d;
+}
+function download(name, content, mime){
+  var a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([content],{type:mime||"application/octet-stream"}));
+  a.download=name; document.body.appendChild(a); a.click();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); },500);
+}
+$("#btnExportJson").addEventListener("click", function(){
+  download("eingabeblatt.json", JSON.stringify(collectData(), null, 2), "application/json");
+});
+$("#btnExportCsv").addEventListener("click", function(){
+  var d=collectData(); var lines=[["Feld","Wert","Quelle","Mussfeld"]];
+  Object.keys(d.felder).forEach(function(k){
+    var f=d.felder[k];
+    lines.push([f.label, f.wert, f.quelle, f.mussfeld?"ja":"nein"]);
+  });
+  lines.push([]); lines.push(["Interne Kontierung"]);
+  lines.push(["Kostenart","KoSt","Ergänzungen","Entgelt netto"]);
+  d.kontierung.forEach(function(r){ lines.push([r.kostenart,r.kost,r.ergaenzungen,r.entgeltNetto]); });
+  lines.push([]); lines.push(["Total", d.total]);
+  var csv = lines.map(function(r){ return r.map(function(c){
+    c=String(c==null?"":c); return /[;"\n]/.test(c) ? '"'+c.replace(/"/g,'""')+'"' : c;
+  }).join(";"); }).join("\r\n");
+  download("eingabeblatt.csv", "\uFEFF"+csv, "text/csv;charset=utf-8");
+});
+$("#btnPrint").addEventListener("click", function(){ window.print(); });
+
+/* ---------- Init ---------- */
+addKontRow();
+refreshScrapeButton();
+})();
+</script>
+</body>
+</html>
