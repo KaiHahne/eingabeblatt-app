@@ -131,6 +131,8 @@
       <input id="cfgKey" type="password" placeholder="wird nur lokal gespeichert & an diesen Endpunkt gesendet">
       <label for="cfgModel">Modell (optional)</label>
       <input id="cfgModel" type="text" placeholder="z. B. mistral-large-latest">
+      <label for="cfgOcr">OCR-Endpunkt (für Scans)</label>
+      <input id="cfgOcr" type="text" placeholder="z. B. https://api.mistral.ai/v1/ocr (leer = PDFs nur per Textlayer)">
       <span></span>
       <div>
         <button id="btnSaveCfg" type="button">Einstellungen speichern</button>
@@ -307,7 +309,7 @@ function handleFiles(fileList){
     var ext = (file.name.split(".").pop()||"").toLowerCase();
     var reader = new FileReader();
     if(ext==="pdf"){
-      reader.onload = function(){ extractPdf(file.name, reader.result); };
+      reader.onload = function(){ extractPdf(file.name, reader.result, toBase64(new Uint8Array(reader.result))); };
       reader.readAsArrayBuffer(file);
     } else if(ext==="pptx"){
       reader.onload = function(){ extractPptx(file.name, reader.result); };
@@ -322,9 +324,13 @@ function handleFiles(fileList){
   });
 }
 
-function addFile(name, typ, text){
+function toBase64(u8){
+  var s=""; for(var i=0;i<u8.length;i+=8192){ s += String.fromCharCode.apply(null, u8.subarray(i,i+8192)); }
+  return btoa(s);
+}
+function addFile(name, typ, text, b64){
   text = String(text||"").replace(/\u0000/g," ").slice(0, 200000);
-  state.files.push({name:name, typ:typ, text:text});
+  state.files.push({name:name, typ:typ, text:text, b64:b64||null});
   renderFileList();
   refreshScrapeButton();
 }
@@ -336,7 +342,7 @@ function renderFileList(){
   var box = $("#filelist"); box.innerHTML="";
   state.files.forEach(function(f,i){
     var c=document.createElement("span"); c.className="chip";
-    var t=document.createElement("span"); t.textContent=f.name+" ("+f.typ+", "+f.text.length+" Zeichen)";
+    var t=document.createElement("span"); t.textContent=f.name+" ("+f.typ+(f.ocr?", per OCR":"")+", "+f.text.length+" Zeichen)";
     var b=document.createElement("button"); b.type="button"; b.textContent="✕"; b.title="Entfernen";
     b.addEventListener("click", function(){ removeFile(i); });
     c.appendChild(t); c.appendChild(b); box.appendChild(c);
@@ -344,7 +350,7 @@ function renderFileList(){
 }
 
 /* PDF – pdf.js (global pdfjsLib) */
-function extractPdf(name, buf){
+function extractPdf(name, buf, b64){
   if(typeof pdfjsLib === "undefined"){ status("pdf.js nicht geladen – bitte ./pdf.min.js neben die HTML-Datei legen oder online öffnen. Datei '"+name+"' als Rohtext übernommen.", "err"); fallbackBinary(name, buf); return; }
   pdfjsLib.GlobalWorkerOptions.workerSrc =
     (document.querySelector('script[src*="pdf.min.js"]') && !/https?:/.test(document.querySelector('script[src*="pdf.min.js"]').src))
@@ -361,16 +367,35 @@ function extractPdf(name, buf){
         });
       }); })(p);
     }
-    return chain.then(function(){ addFile(name,"pdf",parts.join("\n")); });
+    return chain.then(function(){ addFile(name,"pdf",parts.join("\n"), b64); });
   }).catch(function(err){
     status("PDF konnte nicht gelesen werden ("+name+"): "+err.message+" – Rohtext-Fallback.", "err");
-    fallbackBinary(name, buf);
+    fallbackBinary(name, buf, b64);
   });
 }
-function fallbackBinary(name, buf){
+function fallbackBinary(name, buf, b64){
   var u8 = new Uint8Array(buf); var s="";
   for(var i=0;i<u8.length && s.length<200000;i++){ var c=u8[i]; s += (c>=32&&c<127)?String.fromCharCode(c):" "; }
-  addFile(name,"roh",s);
+  addFile(name,"roh",s,b64);
+}
+
+/* OCR für bild-only PDFs (Scans) über konfigurierten OCR-Endpunkt */
+function ocrPdfIfNeeded(f, cfg){
+  var needsOcr = f.typ==="pdf" && f.b64 && f.text.trim().length < 100;
+  if(!needsOcr) return Promise.resolve();
+  if(!cfg.ocr){ status("Hinweis: '"+f.name+"' enthält keinen Textlayer (Scan) – bitte OCR-Endpunkt konfigurieren.", "info"); return Promise.resolve(); }
+  var headers = { "Content-Type":"application/json" };
+  if(cfg.key){ headers["Authorization"] = "Bearer " + cfg.key; }
+  return fetch(cfg.ocr, { method:"POST", headers:headers, body:JSON.stringify({
+    model:"mistral-ocr-latest",
+    document:{ type:"document_url", document_url:"data:application/pdf;base64,"+f.b64 }
+  })}).then(function(res){
+    if(!res.ok){ return res.text().then(function(t){ throw new Error("OCR HTTP "+res.status+" "+res.statusText+" – "+String(t).slice(0,200)); }); }
+    return res.json();
+  }).then(function(data){
+    var md = (data.pages||[]).map(function(p){ return p.markdown||""; }).join("\n\n");
+    if(md.trim()){ f.text = md.slice(0,200000); f.ocr = true; renderFileList(); }
+  });
 }
 
 /* PPTX – JSZip (global JSZip) */
@@ -409,7 +434,17 @@ function extractMsg(name, buf){
     if(cur.length>4000) push();
   }
   push();
-  var text = out.join("\n").slice(0,200000);
+  var ascii = out.join("\n");
+  /* .msg speichert Texte oft als UTF-16LE – zweite Spur auslesen */
+  var u16=[]; var cur16="";
+  function push16(){ var t=cur16.replace(/\s+/g," ").trim(); if(t.length>=4) u16.push(t); cur16=""; }
+  for(var j=0;j+1<u8.length;j+=2){
+    var lo=u8[j], hi=u8[j+1];
+    if(hi===0 && lo>=32 && lo<127){ cur16+=String.fromCharCode(lo); }
+    else { push16(); }
+  }
+  push16();
+  var text = (u16.join("\n")+"\n"+ascii).slice(0,200000);
   addFile(name,"msg", text || "(kein lesbarer Text im .msg gefunden)");
 }
 
@@ -423,13 +458,15 @@ function loadCfg(){
     $("#cfgEndpoint").value = c.endpoint||"";
     $("#cfgKey").value = c.key||"";
     $("#cfgModel").value = c.model||"";
+    $("#cfgOcr").value = c.ocr||"";
   }catch(e){}
 }
 function saveCfg(){
   localStorage.setItem("eingabeblatt.cfg", JSON.stringify({
     endpoint: $("#cfgEndpoint").value.trim(),
     key: $("#cfgKey").value,
-    model: $("#cfgModel").value.trim()
+    model: $("#cfgModel").value.trim(),
+    ocr: $("#cfgOcr").value.trim()
   }));
   status("API-Einstellungen lokal gespeichert.", "ok");
 }
@@ -446,6 +483,18 @@ $("#btnScrape").addEventListener("click", function(){
   var muss = Array.from(state.mussfelder);
   if(muss.length===0){ status("Es sind keine Mussfelder markiert. Bitte zuerst die gewünschten Felder mit ★ markieren.", "err"); return; }
 
+  var ocrChain = Promise.resolve();
+  state.files.forEach(function(f){
+    ocrChain = ocrChain.then(function(){ return ocrPdfIfNeeded(f, cfg); });
+  });
+
+  ocrChain.then(function(){ runScrape(cfg, muss); }).catch(function(err){
+    refreshScrapeButton();
+    status("Fehler: "+err.message, "err");
+  });
+});
+
+function runScrape(cfg, muss){
   var sysPrompt = "Du extrahierst strukturierte Daten aus Dokumenten. Antworte AUSSCHLIESSLICH als JSON-Objekt der Form {\"felder\": {\"<feldschluessel>\": \"<wert>\"}} – nur die in der Anfrage genannten Mussfelder, nicht auffindbare Felder leer lassen. Keine Erklaerungen ausserhalb des JSON.";
   var userPrompt = "Eingabeblatt 'Erstellung von manuellen Rechnungen oder Gutschriften'. " +
     "Markierte Mussfelder: " + JSON.stringify(muss.map(function(k){ return { schluessel:k, label:FIELD_LABELS[k]||k }; })) + "\n\n" +
@@ -509,7 +558,7 @@ $("#btnScrape").addEventListener("click", function(){
       refreshScrapeButton();
       status("Fehler beim KI-Scraping: "+err.message, "err");
     });
-});
+}
 
 /* ---------- Interne Kontierung ---------- */
 function addKontRow(vals){
