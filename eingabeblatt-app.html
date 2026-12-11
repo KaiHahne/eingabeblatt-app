@@ -120,6 +120,8 @@
     <button id="btnScrape" class="primary" type="button" disabled>KI-Scraping starten</button>
     <button id="btnExportJson" type="button">JSON exportieren</button>
     <button id="btnExportCsv" type="button">CSV exportieren</button>
+    <button id="btnExcel" type="button">Für Excel kopieren (TSV)</button>
+    <button id="btnPdf" class="primary" type="button">Rechnung als PDF</button>
     <button id="btnPrint" type="button">Drucken</button>
   </div>
 
@@ -417,8 +419,9 @@ function ocrEndpoint(cfg){
 }
 function ocrPdfIfNeeded(f, cfg){
   var t = f.text.trim();
-  var needsOcr = f.typ==="pdf" && f.b64 && (t.length < 500 || !looksLikeText(t));
-  if(!needsOcr) return Promise.resolve();
+  var needsOcr = f.typ==="pdf" && f.b64 && (t.length < 5000 || !looksLikeText(t));
+  if(!needsOcr){ log("OCR nicht nötig für '"+f.name+"' ("+t.length+" Zeichen, Text erkannt)."); return Promise.resolve(); }
+  log("Scan erkannt: '"+f.name+"' ("+t.length+" Zeichen, < 5000 oder kein Klartext) → OCR.");
   var ocrUrl = ocrEndpoint(cfg);
   if(!ocrUrl){ log("OCR übersprungen für '"+f.name+"': kein OCR-Endpunkt konfiguriert (und keiner aus Chat-URL ableitbar).", "err"); status("Hinweis: '"+f.name+"' wirkt wie ein Scan ohne brauchbaren Textlayer – bitte OCR-Endpunkt konfigurieren.", "info"); return Promise.resolve(); }
   cfg.ocr = ocrUrl;
@@ -675,7 +678,7 @@ function recomputeTotals(){
   $all('#kontBody input[data-kont="entgeltNetto"]').forEach(function(i){ sum += parseDeNumber(i.value); });
   $("#total").value = fmtDe(sum);
   var bn = inputEl("betragNetto");
-  if(bn && !bn.dataset.manual){ bn.value = fmtDe(sum); }
+  if(bn && !bn.dataset.manual && bn.value.trim()===""){ bn.value = fmtDe(sum); }
 }
 inputEl("betragNetto").addEventListener("input", function(){ this.dataset.manual="1"; });
 
@@ -718,6 +721,124 @@ $("#btnExportCsv").addEventListener("click", function(){
   download("eingabeblatt.csv", "\uFEFF"+csv, "text/csv;charset=utf-8");
 });
 $("#btnPrint").addEventListener("click", function(){ window.print(); });
+
+/* ---------- Excel-kompatibler TSV-Export (Copy-Paste in die Eingabemaske) ---------- */
+function buildExcelGrid(){
+  var g = [];
+  function put(r,c,v){ while(g.length<=r) g.push([]); while(g[r].length<=c) g[r].push(""); g[r][c]=v==null?"":String(v); }
+  var v = function(k){ return getValue(k); };
+  /* linke Spalte (Adressblock + Text) */
+  put(0,0,v("name1")); put(1,0,v("name2")); put(2,0,v("name3"));
+  put(3,0,v("strasse")); put(4,0,v("plz")); put(4,2,v("ort")); put(4,4,v("land"));
+  put(6,0,v("text"));
+  /* rechte Spalte (Belegdaten), Beginnend ca. Spalte J */
+  put(0,9,v("belegdatum")); put(1,9,v("belegnummer")); put(2,9,v("gpNummer"));
+  put(3,9,v("ustSchl")); put(4,9,v("prozentsatz")); put(5,9,v("waehrung"));
+  put(6,9,v("ustIdKunde")); put(8,9,v("betragNetto"));
+  /* Interne Kontierung */
+  var kr = 12;
+  put(kr,0,"Interne Kontierung");
+  put(kr+1,0,"Kostenart"); put(kr+1,1,"KoSt z. B. 115370/Auftrag"); put(kr+1,2,"Ergänzungen"); put(kr+1,3,"Entgelt netto");
+  $all("#kontBody tr").forEach(function(tr,i){
+    var r = kr+2+i;
+    tr.querySelectorAll("input").forEach(function(inp,c){ put(r,c,inp.value); });
+  });
+  put(kr+2+$all("#kontBody tr").length,9,"Total"); put(kr+2+$all("#kontBody tr").length,10,$("#total").value);
+  return g.map(function(row){ return row.join("\t"); }).join("\r\n");
+}
+$("#btnExcel").addEventListener("click", function(){
+  var tsv = buildExcelGrid();
+  function fallback(){
+    var ta=document.createElement("textarea"); ta.value=tsv; document.body.appendChild(ta);
+    ta.select(); try{ document.execCommand("copy"); status("TSV in Zwischenablage kopiert – in Excel einfügen (Strg+V).", "ok"); }
+    catch(e){ status("Kopieren blockiert – TSV wird stattdessen heruntergeladen.", "err"); download("eingabeblatt.tsv", tsv, "text/tab-separated-values"); }
+    ta.remove();
+  }
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(tsv).then(function(){ status("TSV in Zwischenablage kopiert – in die Excel-Maske einfügen (Strg+V).", "ok"); }, fallback);
+  } else { fallback(); }
+});
+
+/* ---------- PDF-Rechnung (minimaler PDF-Writer, ohne externe Libs) ---------- */
+function pdfEsc(s){ return String(s).replace(/\\/g,"\\\\").replace(/\(/g,"\\(").replace(/\)/g,"\\)"); }
+function latin1(s){ var o=""; s=String(s); for(var i=0;i<s.length;i++){ o+=String.fromCharCode(s.charCodeAt(i)&0xFF); } return o; }
+
+function makePdf(ops){
+  var PAGE_W=595.28, PAGE_H=841.89, TOP=790, LEAD=14, perPage=Math.floor((TOP-50)/LEAD);
+  var chunks=[], cur=[], y=TOP;
+  ops.forEach(function(o){
+    if(y<60){ chunks.push(cur); cur=[]; y=TOP; }
+    cur.push("BT /"+(o.bold?"F2":"F1")+" "+(o.size||10)+" Tf "+o.x+" "+y.toFixed(1)+" Td ("+latin1(pdfEsc(o.text))+") Tj ET");
+    y-= (o.dy||LEAD);
+  });
+  if(cur.length) chunks.push(cur);
+  if(!chunks.length) chunks.push([]);
+
+  var objs=[];
+  objs[1] = "<< /Type /Catalog /Pages 2 0 R >>";
+  var kids = chunks.map(function(_,i){ return (3+i*2)+" 0 R"; }).join(" ");
+  objs[2] = "<< /Type /Pages /Kids ["+kids+"] /Count "+chunks.length+" >>";
+  chunks.forEach(function(c,i){
+    var pageObj = 3+i*2, contentObj = 4+i*2;
+    objs[pageObj] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "+PAGE_W+" "+PAGE_H+"] /Resources << /Font << /F1 "+(3+chunks.length*2)+" 0 R /F2 "+(4+chunks.length*2)+" 0 R >> >> /Contents "+contentObj+" 0 R >>";
+    var stream = c.join("\n");
+    objs[contentObj] = "<< /Length "+stream.length+" >>\nstream\n"+stream+"\nendstream";
+  });
+  var f1 = 3+chunks.length*2, f2 = 4+chunks.length*2;
+  objs[f1] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
+  objs[f2] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>";
+
+  var pdf = "%PDF-1.4\n", offsets=[0];
+  for(var n=1;n<objs.length;n++){ offsets[n]=pdf.length; pdf += n+" 0 obj\n"+objs[n]+"\nendobj\n"; }
+  var xrefPos = pdf.length;
+  pdf += "xref\n0 "+objs.length+"\n0000000000 65535 f \n";
+  for(var m=1;m<objs.length;m++){ pdf += ("0000000000"+offsets[m]).slice(-10)+" 00000 n \n"; }
+  pdf += "trailer\n<< /Size "+objs.length+" /Root 1 0 R >>\nstartxref\n"+xrefPos+"\n%%EOF";
+  return new Blob([latin1(pdf)], {type:"application/pdf"});
+}
+
+function wrapText(t, width){
+  var words=String(t||"").split(/\s+/), lines=[], cur="";
+  words.forEach(function(w){ if((cur+" "+w).trim().length>width){ lines.push(cur.trim()); cur=w; } else { cur+=" "+w; } });
+  if(cur.trim()) lines.push(cur.trim());
+  return lines.length?lines:[""];
+}
+
+$("#btnPdf").addEventListener("click", function(){
+  var v=function(k){ return getValue(k); };
+  var ops=[];
+  function line(x,text,o){ o=o||{}; o.x=x; o.text=text; ops.push(o); }
+  ops.push({x:50, text:"Rechnung", size:18, bold:true, dy:24});
+  line(400,"Rechnungsnr.: "+v("belegnummer"),{dy:16});
+  line(400,"Datum: "+v("belegdatum"));
+  line(400,"GP-Nummer: "+v("gpNummer"));
+  ops.push({x:50, text:"", dy:10});
+  line(50,"Empfänger:",{bold:true, dy:16});
+  [v("name1"),v("name2"),v("name3"),v("strasse"),(v("plz")+" "+v("ort")).trim(),v("land")].forEach(function(s){ if(s) line(50,s); });
+  ops.push({x:50, text:"", dy:8});
+  if(v("ustIdKunde")) line(50,"USt-IdNr. Kunde: "+v("ustIdKunde"));
+  ops.push({x:50, text:"", dy:10});
+  wrapText(v("text"),95).forEach(function(s){ line(50,s); });
+  ops.push({x:50, text:"", dy:14});
+  line(50,"Interne Kontierung",{bold:true, dy:16});
+  line(50,"Kostenart",{bold:true}); line(200,"KoSt",{bold:true}); line(330,"Ergänzungen",{bold:true}); line(460,"Entgelt netto",{bold:true});
+  $all("#kontBody tr").forEach(function(tr){
+    var cells=[]; tr.querySelectorAll("input").forEach(function(i){ cells.push(i.value); });
+    line(50,cells[0]||""); line(200,cells[1]||""); line(330,cells[2]||""); line(460,cells[3]||"");
+  });
+  ops.push({x:50, text:"", dy:12});
+  line(400,"Betrag netto: "+v("betragNetto")+" "+v("waehrung"),{dy:16});
+  line(400,"USt.-Schl.: "+v("ustSchl")+" | Prozentsatz: "+v("prozentsatz"));
+  line(400,"Total: "+$("#total").value+" "+v("waehrung"),{bold:true});
+  var blob = makePdf(ops);
+  var a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download="rechnung_"+(v("belegnummer")||"neu")+".pdf";
+  document.body.appendChild(a); a.click();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); },500);
+  status("PDF-Rechnung erstellt: "+a.download, "ok");
+  log("PDF-Rechnung generiert ("+ops.length+" Zeilen)");
+});
 
 /* ---------- Init ---------- */
 addKontRow();
