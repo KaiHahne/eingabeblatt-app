@@ -410,11 +410,18 @@ function looksLikeText(s){
   var clean = s.replace(/[^A-Za-zÄÖÜäöüß0-9 .,;:()\/%\-–—„“”"']/g, "").length;
   return clean / s.length > 0.9;
 }
+function ocrEndpoint(cfg){
+  if(cfg.ocr) return cfg.ocr;
+  if(cfg.endpoint && /api\.mistral\.ai/.test(cfg.endpoint)) return cfg.endpoint.replace(/\/v1\/.*$/, "/v1/ocr");
+  return "";
+}
 function ocrPdfIfNeeded(f, cfg){
   var t = f.text.trim();
   var needsOcr = f.typ==="pdf" && f.b64 && (t.length < 500 || !looksLikeText(t));
   if(!needsOcr) return Promise.resolve();
-  if(!cfg.ocr){ status("Hinweis: '"+f.name+"' wirkt wie ein Scan ohne brauchbaren Textlayer – bitte OCR-Endpunkt konfigurieren.", "info"); return Promise.resolve(); }
+  var ocrUrl = ocrEndpoint(cfg);
+  if(!ocrUrl){ log("OCR übersprungen für '"+f.name+"': kein OCR-Endpunkt konfiguriert (und keiner aus Chat-URL ableitbar).", "err"); status("Hinweis: '"+f.name+"' wirkt wie ein Scan ohne brauchbaren Textlayer – bitte OCR-Endpunkt konfigurieren.", "info"); return Promise.resolve(); }
+  cfg.ocr = ocrUrl;
   var headers = { "Content-Type":"application/json" };
   if(cfg.key){ headers["Authorization"] = "Bearer " + cfg.key; }
   log("OCR starten für '"+f.name+"' an "+cfg.ocr+" ("+Math.round(f.b64.length/1024)+" KB base64) …");
