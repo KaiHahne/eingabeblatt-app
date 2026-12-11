@@ -417,8 +417,9 @@ function ocrEndpoint(cfg){
 }
 function ocrPdfIfNeeded(f, cfg){
   var t = f.text.trim();
-  var needsOcr = f.typ==="pdf" && f.b64 && (t.length < 500 || !looksLikeText(t));
-  if(!needsOcr) return Promise.resolve();
+  var needsOcr = f.typ==="pdf" && f.b64 && (t.length < 5000 || !looksLikeText(t));
+  if(!needsOcr){ log("OCR nicht nötig für '"+f.name+"' ("+t.length+" Zeichen, Text erkannt)."); return Promise.resolve(); }
+  log("Scan erkannt: '"+f.name+"' ("+t.length+" Zeichen, < 5000 oder kein Klartext) → OCR.");
   var ocrUrl = ocrEndpoint(cfg);
   if(!ocrUrl){ log("OCR übersprungen für '"+f.name+"': kein OCR-Endpunkt konfiguriert (und keiner aus Chat-URL ableitbar).", "err"); status("Hinweis: '"+f.name+"' wirkt wie ein Scan ohne brauchbaren Textlayer – bitte OCR-Endpunkt konfigurieren.", "info"); return Promise.resolve(); }
   cfg.ocr = ocrUrl;
@@ -675,7 +676,7 @@ function recomputeTotals(){
   $all('#kontBody input[data-kont="entgeltNetto"]').forEach(function(i){ sum += parseDeNumber(i.value); });
   $("#total").value = fmtDe(sum);
   var bn = inputEl("betragNetto");
-  if(bn && !bn.dataset.manual){ bn.value = fmtDe(sum); }
+  if(bn && !bn.dataset.manual && bn.value.trim()===""){ bn.value = fmtDe(sum); }
 }
 inputEl("betragNetto").addEventListener("input", function(){ this.dataset.manual="1"; });
 
