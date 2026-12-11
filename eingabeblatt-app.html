@@ -585,6 +585,10 @@ function runScrape(cfg, muss){
     .then(function(data){
       var msg0 = data && data.choices && data.choices[0] && data.choices[0].message || {};
       var content = msg0.content;
+      if(Array.isArray(content)){
+        content = content.map(function(p){ return (p && (p.text || p.content)) || ""; }).join("");
+        log("Hinweis: content war ein Array ("+msg0.content.length+" Parts) – zu Text verbunden.");
+      }
       var reasoning = msg0.reasoning || msg0.reasoning_content || "";
       if((content==null || String(content).trim()==="") && reasoning){ content = reasoning; log("Hinweis: content leer, nutze reasoning-Feld."); }
       log("KI-Rohantwort (content, "+String(content||"").length+" Zeichen): "+String(content||"(leer)").slice(0,2000));
