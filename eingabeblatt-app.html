@@ -126,11 +126,11 @@
     <summary>API-Konfiguration (KI-/OCR-Endpunkt)</summary>
     <div class="grid">
       <label for="cfgEndpoint">Endpunkt-URL</label>
-      <input id="cfgEndpoint" type="text" placeholder="https://api.beispiel.de/v1/extract">
+      <input id="cfgEndpoint" type="text" placeholder="z. B. https://api.mistral.ai/v1/chat/completions">
       <label for="cfgKey">API-Key</label>
       <input id="cfgKey" type="password" placeholder="wird nur lokal gespeichert & an diesen Endpunkt gesendet">
       <label for="cfgModel">Modell (optional)</label>
-      <input id="cfgModel" type="text" placeholder="z. B. gpt-4o / mein-ocr-modell">
+      <input id="cfgModel" type="text" placeholder="z. B. mistral-large-latest">
       <span></span>
       <div>
         <button id="btnSaveCfg" type="button">Einstellungen speichern</button>
@@ -446,11 +446,21 @@ $("#btnScrape").addEventListener("click", function(){
   var muss = Array.from(state.mussfelder);
   if(muss.length===0){ status("Es sind keine Mussfelder markiert. Bitte zuerst die gewünschten Felder mit ★ markieren.", "err"); return; }
 
+  var sysPrompt = "Du extrahierst strukturierte Daten aus Dokumenten. Antworte AUSSCHLIESSLICH als JSON-Objekt der Form {\"felder\": {\"<feldschluessel>\": \"<wert>\"}} – nur die in der Anfrage genannten Mussfelder, nicht auffindbare Felder leer lassen. Keine Erklaerungen ausserhalb des JSON.";
+  var userPrompt = "Eingabeblatt 'Erstellung von manuellen Rechnungen oder Gutschriften'. " +
+    "Markierte Mussfelder: " + JSON.stringify(muss.map(function(k){ return { schluessel:k, label:FIELD_LABELS[k]||k }; })) + "\n\n" +
+    "Dokumente:\n" + state.files.map(function(f,i){
+      return "--- Dokument "+(i+1)+": "+f.name+" ("+f.typ+") ---\n"+f.text;
+    }).join("\n\n");
+
   var payload = {
-    anweisung: "Extrahiere aus den folgenden Dokumenten ausschließlich die markierten Mussfelder des Eingabeblatts 'Erstellung von manuellen Rechnungen oder Gutschriften'. Antworte ausschließlich als JSON-Objekt der Form {\"felder\": {\"<feldschlussel>\": \"<wert>\"}}. Nicht auffindbare Felder leer lassen.",
-    modell: cfg.model || undefined,
-    mussfelder: muss.map(function(k){ return { schluessel:k, label:FIELD_LABELS[k]||k }; }),
-    dokumente: state.files.map(function(f){ return { datei:f.name, typ:f.typ, text:f.text }; })
+    model: cfg.model || "mistral-large-latest",
+    messages: [
+      { role:"system", content: sysPrompt },
+      { role:"user", content: userPrompt }
+    ],
+    response_format: { type:"json_object" },
+    temperature: 0
   };
 
   var headers = { "Content-Type":"application/json" };
@@ -461,11 +471,23 @@ $("#btnScrape").addEventListener("click", function(){
 
   fetch(cfg.endpoint, { method:"POST", headers:headers, body:JSON.stringify(payload) })
     .then(function(res){
-      if(!res.ok){ throw new Error("HTTP "+res.status+" "+res.statusText); }
+      if(!res.ok){
+        return res.text().then(function(t){
+          var detail = t; try{ var j=JSON.parse(t); detail = (j.error && (j.error.message||JSON.stringify(j.error))) || t; }catch(e){}
+          throw new Error("HTTP "+res.status+" "+res.statusText+" – "+String(detail).slice(0,300));
+        });
+      }
       return res.json();
     })
     .then(function(data){
-      var felder = (data && (data.felder || data.fields || data)) || {};
+      var content = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+      var parsed = null;
+      if(typeof content === "string"){
+        try{ parsed = JSON.parse(content); }catch(e){
+          var m = content.match(/\{[\s\S]*\}/); if(m){ try{ parsed = JSON.parse(m[0]); }catch(e2){} }
+        }
+      }
+      var felder = (parsed && (parsed.felder || parsed.fields)) || (parsed || data.felder || data.fields || {});
       var found = 0, missing = [];
       muss.forEach(function(k){
         var v = felder[k];
