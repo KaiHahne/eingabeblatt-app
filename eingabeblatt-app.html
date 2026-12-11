@@ -94,6 +94,7 @@
   .status.info{background:#eef5fb;border:1px solid var(--accent);color:var(--accent-dark);}
   .status.ok{background:var(--ok-bg);border:1px solid var(--ki);color:var(--ki);}
   .status.err{background:#fdecea;border:1px solid var(--warn);color:var(--warn);}
+  #debugPanel{margin-bottom:14px;}
   .legend{font-size:12px;color:var(--muted);margin:0 0 12px;}
   .legend .m{color:var(--muss);font-weight:700;}
   @media print{
@@ -147,6 +148,11 @@
   <div class="filelist" id="filelist"></div>
 
   <div class="status" id="status"></div>
+
+  <details class="config" id="debugPanel" style="display:none;">
+    <summary>Debug-Log <button id="btnClearLog" type="button" style="margin-left:8px;">Leeren</button></summary>
+    <pre id="debugLog" style="max-height:260px;overflow:auto;background:#1e1e1e;color:#d4d4d4;padding:8px;border-radius:4px;font-size:11px;white-space:pre-wrap;"></pre>
+  </details>
 
   <p class="legend">
     Vorgehen: 1) Dateien laden → 2) <span class="m">★ Mussfelder markieren</span> (nur diese werden an die KI gesendet)
@@ -232,6 +238,25 @@ function status(msg, kind){
   el.textContent = msg;
 }
 function clearStatus(){ var el=$("#status"); el.className="status"; el.textContent=""; }
+function log(msg, kind){
+  var p=$("#debugPanel"); p.style.display="block";
+  var el=$("#debugLog");
+  var time=new Date().toLocaleTimeString("de-DE");
+  el.textContent += "["+time+"]"+(kind?" ["+kind+"]":"")+" "+msg+"\n";
+  el.scrollTop = el.scrollHeight;
+}
+$("#btnClearLog").addEventListener("click", function(){ $("#debugLog").textContent=""; });
+function httpHint(status){
+  switch(status){
+    case 400: return "Bad Request – Anfrage fehlerhaft (Modellname/Endpoint prüfen).";
+    case 401: return "Unauthorized – API-Key falsch oder nicht gesendet.";
+    case 403: return "Forbidden – Key hat keine Berechtigung oder Kontingent erschöpft.";
+    case 404: return "Not Found – Endpunkt-URL falsch (z. B. …/v1/chat/completions).";
+    case 422: return "Unprocessable Entity – Payload entspricht nicht dem Schema des Endpunkts.";
+    case 429: return "Too Many Requests – Rate-Limit, kurz warten und erneut versuchen.";
+    default: return (status>=500 ? "Server-Fehler des API-Anbieters ("+status+")." : "HTTP "+status+".");
+  }
+}
 
 function fieldEl(key){ return document.querySelector('.field[data-field="'+key+'"]'); }
 function inputEl(key){ return document.querySelector('[data-key="'+key+'"]'); }
@@ -392,14 +417,17 @@ function ocrPdfIfNeeded(f, cfg){
   if(!cfg.ocr){ status("Hinweis: '"+f.name+"' wirkt wie ein Scan ohne brauchbaren Textlayer – bitte OCR-Endpunkt konfigurieren.", "info"); return Promise.resolve(); }
   var headers = { "Content-Type":"application/json" };
   if(cfg.key){ headers["Authorization"] = "Bearer " + cfg.key; }
+  log("OCR starten für '"+f.name+"' an "+cfg.ocr+" ("+Math.round(f.b64.length/1024)+" KB base64) …");
   return fetch(cfg.ocr, { method:"POST", headers:headers, body:JSON.stringify({
     model:"mistral-ocr-latest",
     document:{ type:"document_url", document_url:"data:application/pdf;base64,"+f.b64 }
   })}).then(function(res){
-    if(!res.ok){ return res.text().then(function(t){ throw new Error("OCR HTTP "+res.status+" "+res.statusText+" – "+String(t).slice(0,200)); }); }
+    log("OCR '"+f.name+"': HTTP "+res.status+" "+res.statusText);
+    if(!res.ok){ return res.text().then(function(t){ log("OCR Fehler-Body: "+String(t).slice(0,300), "err"); throw new Error("OCR HTTP "+res.status+" – "+httpHint(res.status)+" Details: "+String(t).slice(0,200)); }); }
     return res.json();
   }).then(function(data){
     var md = (data.pages||[]).map(function(p){ return p.markdown||""; }).join("\n\n");
+    log("OCR '"+f.name+"': HTTP ok, "+md.length+" Zeichen Markdown");
     if(md.trim().length >= t.length || !looksLikeText(t)){ f.text = md.slice(0,200000); f.ocr = true; renderFileList(); }
   });
 }
@@ -489,6 +517,10 @@ $("#btnScrape").addEventListener("click", function(){
   var muss = Array.from(state.mussfelder);
   if(muss.length===0){ status("Es sind keine Mussfelder markiert. Bitte zuerst die gewünschten Felder mit ★ markieren.", "err"); return; }
 
+  log("Scrape gestartet: "+muss.length+" Mussfeld(er) ["+muss.join(", ")+"], "+state.files.length+" Datei(en)");
+  log("Endpoint: "+(cfg.endpoint||"(leer)")+" | Modell: "+(cfg.model||"(default)")+" | OCR: "+(cfg.ocr||"(aus)"));
+  state.files.forEach(function(f){ log("Datei: "+f.name+" | typ="+f.typ+" | "+f.text.length+" Zeichen"+(f.ocr?" | per OCR":"")); });
+
   var ocrChain = Promise.resolve();
   state.files.forEach(function(f){
     ocrChain = ocrChain.then(function(){ return ocrPdfIfNeeded(f, cfg); });
@@ -496,16 +528,18 @@ $("#btnScrape").addEventListener("click", function(){
 
   ocrChain.then(function(){ runScrape(cfg, muss); }).catch(function(err){
     refreshScrapeButton();
+    log("FEHLER (OCR/Vorbereitung): "+err.message, "err");
     status("Fehler: "+err.message, "err");
   });
 });
 
 function runScrape(cfg, muss){
-  var sysPrompt = "Du extrahierst strukturierte Daten aus Dokumenten. Antworte AUSSCHLIESSLICH als JSON-Objekt der Form {\"felder\": {\"<feldschluessel>\": \"<wert>\"}} – nur die in der Anfrage genannten Mussfelder, nicht auffindbare Felder leer lassen. Keine Erklaerungen ausserhalb des JSON.";
+  log("Sende Chat-Request an "+cfg.endpoint+" …");
+  var sysPrompt = "Du extrahierst strukturierte Daten aus Dokumenten. Antworte AUSSCHLIESSLICH als JSON-Objekt der Form {\"felder\": {\"<feldschluessel>\": \"<wert>\"}}. Verwende als Keys exakt die Feldschluessel aus der Anfrage (z. B. \"name1\", \"plz\") – niemals die Anzeige-Labels. Nur die markierten Mussfelder, nicht auffindbare Felder leer lassen. Keine Erklaerungen ausserhalb des JSON.";
   var userPrompt = "Eingabeblatt 'Erstellung von manuellen Rechnungen oder Gutschriften'. " +
     "Markierte Mussfelder: " + JSON.stringify(muss.map(function(k){ return { schluessel:k, label:FIELD_LABELS[k]||k }; })) + "\n\n" +
     "Dokumente:\n" + state.files.map(function(f,i){
-      return "--- Dokument "+(i+1)+": "+f.name+" ("+f.typ+") ---\n"+f.text;
+      return "--- Dokument "+(i+1)+": "+f.name+" ("+f.typ+") ---\n"+f.text.slice(0,60000);
     }).join("\n\n");
 
   var payload = {
@@ -524,15 +558,22 @@ function runScrape(cfg, muss){
   $("#btnScrape").disabled = true;
   status("Sende " + muss.length + " Mussfeld(er) und " + state.files.length + " Dokument(e) an " + cfg.endpoint + " …", "info");
 
-  fetch(cfg.endpoint, { method:"POST", headers:headers, body:JSON.stringify(payload) })
+  var bodyStr = JSON.stringify(payload);
+  log("Request-Body: "+bodyStr.length+" Bytes, model="+payload.model+", messages="+payload.messages.length);
+  fetch(cfg.endpoint, { method:"POST", headers:headers, body:bodyStr })
     .then(function(res){
+      log("Response: HTTP "+res.status+" "+res.statusText);
       if(!res.ok){
         return res.text().then(function(t){
           var detail = t; try{ var j=JSON.parse(t); detail = (j.error && (j.error.message||JSON.stringify(j.error))) || t; }catch(e){}
-          throw new Error("HTTP "+res.status+" "+res.statusText+" – "+String(detail).slice(0,300));
+          log("Fehler-Body: "+String(detail).slice(0,500), "err");
+          throw new Error("HTTP "+res.status+" – "+httpHint(res.status)+" Details: "+String(detail).slice(0,300));
         });
       }
-      return res.json();
+      return res.text().then(function(t){
+        log("Response-Body: "+t.length+" Bytes: "+t.slice(0,400));
+        try{ return JSON.parse(t); }catch(e){ throw new Error("Antwort ist kein gültiges JSON: "+t.slice(0,200)); }
+      });
     })
     .then(function(data){
       var content = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
@@ -543,26 +584,43 @@ function runScrape(cfg, muss){
         }
       }
       var felder = (parsed && (parsed.felder || parsed.fields)) || (parsed || data.felder || data.fields || {});
+      function norm(s){ return String(s||"").toLowerCase().replace(/[^a-z0-9]/g,""); }
+      var labelMap = {};
+      Object.keys(FIELD_LABELS).forEach(function(k){ labelMap[norm(FIELD_LABELS[k])] = k; labelMap[norm(k)] = k; });
+      function findVal(k){
+        if(felder[k]!==undefined) return felder[k];
+        var nk = norm(k), nl = norm(FIELD_LABELS[k]);
+        for(var key in felder){
+          if(norm(key)===nk || norm(key)===nl) return felder[key];
+        }
+        return undefined;
+      }
       var found = 0, missing = [];
+      log("KI-JSON-Keys: "+Object.keys(felder).join(", "));
       muss.forEach(function(k){
-        var v = felder[k];
+        var v = findVal(k);
         if(v===undefined || v===null || String(v).trim()===""){
           missing.push(FIELD_LABELS[k]||k);
         } else {
+          log("Feld '"+k+"' ('"+(FIELD_LABELS[k]||k)+"') <- "+String(v).slice(0,80));
           setValue(k, v, "ki"); found++;
         }
       });
       recomputeTotals();
       refreshScrapeButton();
       if(missing.length){
-        status("KI-Antwort verarbeitet: "+found+" Feld(er) gefüllt. Nicht gefunden: "+missing.join(", ")+".", "info");
+        var debug = (typeof content==="string") ? " | KI-Rohantwort: "+content.slice(0,200) : "";
+        status("KI-Antwort verarbeitet: "+found+" Feld(er) gefüllt. Nicht gefunden: "+missing.join(", ")+"."+debug, "info");
       } else {
         status("KI-Antwort verarbeitet: alle "+found+" Mussfeld(er) gefüllt.", "ok");
       }
     })
     .catch(function(err){
       refreshScrapeButton();
-      status("Fehler beim KI-Scraping: "+err.message, "err");
+      var msg = err.message;
+      if(err instanceof TypeError){ msg = "Netzwerkfehler (fetch fehlgeschlagen): Offline? CORS blockiert? URL falsch? – "+msg; }
+      log("FEHLER: "+msg, "err");
+      status("Fehler beim KI-Scraping: "+msg, "err");
     });
 }
 
